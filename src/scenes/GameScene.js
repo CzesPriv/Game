@@ -1,12 +1,17 @@
 const WORLD_WIDTH = 3200;
 const WORLD_HEIGHT = 540;
+const CASTLE_X = WORLD_WIDTH - 180;
 const TILE_SIZE = 64;
 const PLATFORM_HEIGHT = 24;
+const WALL_WIDTH = TILE_SIZE;
+const WALL_EXTRA_HEIGHT = 16;
+const WALL_GAP = 12;
 const BACKGROUND_TEXTURE_KEY = 'night-sky';
 const PLAYER_TEXTURE_KEY = 'cathead';
 const PLAYER_CLEAN_TEXTURE_KEY = 'cathead-clean';
 const GRASS_TEXTURE_KEY = 'grass';
 const PLATFORM_TEXTURE_KEY = 'platform-mulch';
+const COIN_TEXTURE_KEY = 'coin';
 const CASTLE_SOURCE_KEY = 'castle-source';
 const CASTLE_TEXTURE_KEY = 'castle-clean';
 const BUNNY_SOURCE_KEY = 'bunny-source';
@@ -24,6 +29,10 @@ const BUNNY_DISPLAY_WIDTH = 64;
 const BUNNY_DISPLAY_HEIGHT = 64;
 const BUNNY_BODY_WIDTH = 48;
 const BUNNY_BODY_HEIGHT = 52;
+const COIN_SIZE = 28;
+const COIN_FLOAT_OFFSET = 26;
+const COIN_MIN_VALUE = 10;
+const COIN_MAX_VALUE = 50;
 
 export default class GameScene extends Phaser.Scene {
   constructor() {
@@ -32,6 +41,12 @@ export default class GameScene extends Phaser.Scene {
     this.player = null;
     this.cursors = null;
     this.winText = null;
+    this.coins = null;
+    this.coinsCollected = 0;
+    this.coinsTotal = 0;
+    this.coinText = null;
+    this.score = 0;
+    this.scoreText = null;
     this.castleTextureKey = null;
     this.bunnyTextureKey = null;
   }
@@ -83,15 +98,17 @@ export default class GameScene extends Phaser.Scene {
     );
 
     const platforms = this.physics.add.staticGroup();
+    const groundY = WORLD_HEIGHT - TILE_SIZE / 2;
 
     for (let x = 0; x < WORLD_WIDTH; x += TILE_SIZE) {
       const tile = platforms
-        .create(x, WORLD_HEIGHT - TILE_SIZE / 2, GRASS_TEXTURE_KEY)
+        .create(x, groundY, GRASS_TEXTURE_KEY)
         .setOrigin(0, 0.5);
       tile.setDisplaySize(TILE_SIZE, TILE_SIZE);
       tile.refreshBody();
     }
 
+    let highestPlatformTopY = Infinity;
     const platformLayout = [
       { x: 300, y: 400, tiles: 3 },
       { x: 510, y: 330, tiles: 2 },
@@ -106,6 +123,11 @@ export default class GameScene extends Phaser.Scene {
     ];
 
     platformLayout.forEach((platform) => {
+      highestPlatformTopY = Math.min(
+        highestPlatformTopY,
+        platform.y - PLATFORM_HEIGHT / 2
+      );
+
       for (let i = 0; i < platform.tiles; i += 1) {
         const tile = platforms
           .create(platform.x + i * TILE_SIZE, platform.y, PLATFORM_TEXTURE_KEY)
@@ -114,6 +136,19 @@ export default class GameScene extends Phaser.Scene {
         tile.refreshBody();
       }
     });
+
+    const tallestPlatformHeight =
+      highestPlatformTopY === Infinity
+        ? PLATFORM_HEIGHT
+        : groundY - highestPlatformTopY;
+    const wallHeight = tallestPlatformHeight + WALL_EXTRA_HEIGHT;
+    const wallX =
+      CASTLE_X - CASTLE_DISPLAY_WIDTH / 2 - WALL_WIDTH / 2 - WALL_GAP;
+    const wall = platforms
+      .create(wallX, groundY, PLATFORM_TEXTURE_KEY)
+      .setOrigin(0.5, 1);
+    wall.setDisplaySize(WALL_WIDTH, wallHeight);
+    wall.refreshBody();
 
     this.player = this.physics.add
       .sprite(120, WORLD_HEIGHT - TILE_SIZE - 80, playerTextureKey)
@@ -133,6 +168,29 @@ export default class GameScene extends Phaser.Scene {
 
     this.cameras.main.startFollow(this.player, true, 0.1, 0.1);
 
+    this.coinText = this.add
+      .text(16, 48, 'Coins: 0/0', {
+        fontFamily: 'monospace',
+        fontSize: '16px',
+        color: '#1b1b1b',
+        backgroundColor: 'rgba(255,255,255,0.75)',
+        padding: { x: 8, y: 4 }
+      })
+      .setScrollFactor(0)
+      .setDepth(10);
+
+    this.scoreText = this.add
+      .text(16, 80, 'Score: 0', {
+        fontFamily: 'monospace',
+        fontSize: '16px',
+        color: '#1b1b1b',
+        backgroundColor: 'rgba(255,255,255,0.75)',
+        padding: { x: 8, y: 4 }
+      })
+      .setScrollFactor(0)
+      .setDepth(10);
+
+    this.createCoins(platformLayout, groundY);
     this.createEndGoal();
 
     this.add
@@ -199,6 +257,28 @@ export default class GameScene extends Phaser.Scene {
     canvasTexture.refresh();
 
     return targetKey;
+  }
+
+  createCoinTexture() {
+    if (this.textures.exists(COIN_TEXTURE_KEY)) {
+      return COIN_TEXTURE_KEY;
+    }
+
+    const graphics = this.make.graphics({ x: 0, y: 0, add: false });
+    const radius = COIN_SIZE / 2;
+    const center = COIN_SIZE / 2;
+
+    graphics.fillStyle(0xf6c945, 1);
+    graphics.fillCircle(center, center, radius);
+    graphics.fillStyle(0xffe08a, 1);
+    graphics.fillCircle(center - COIN_SIZE * 0.12, center - COIN_SIZE * 0.12, radius * 0.55);
+    graphics.lineStyle(2, 0xd19a17, 1);
+    graphics.strokeCircle(center, center, radius - 1);
+
+    graphics.generateTexture(COIN_TEXTURE_KEY, COIN_SIZE, COIN_SIZE);
+    graphics.destroy();
+
+    return COIN_TEXTURE_KEY;
   }
 
   createBackgroundRemovedTexture(sourceKey, targetKey, threshold) {
@@ -312,19 +392,90 @@ export default class GameScene extends Phaser.Scene {
     return targetKey;
   }
 
+  createCoins(platformLayout, groundY) {
+    const coinTextureKey = this.createCoinTexture();
+    const coinPositions = platformLayout
+      .filter((_, index) => index % 2 === 0)
+      .map((platform) => ({
+        x: platform.x + (platform.tiles * TILE_SIZE) / 2,
+        y: platform.y - PLATFORM_HEIGHT / 2 - COIN_FLOAT_OFFSET
+      }));
+
+    coinPositions.push({
+      x: 220,
+      y: groundY - TILE_SIZE - COIN_FLOAT_OFFSET
+    });
+
+    const minY = Math.min(...coinPositions.map((position) => position.y));
+    const maxY = Math.max(...coinPositions.map((position) => position.y));
+    const rangeY = Math.max(1, maxY - minY);
+
+    this.coins = this.physics.add.staticGroup();
+
+    coinPositions.forEach((position) => {
+      const normalizedHeight = (maxY - position.y) / rangeY;
+      const value = Math.round(
+        COIN_MIN_VALUE + normalizedHeight * (COIN_MAX_VALUE - COIN_MIN_VALUE)
+      );
+      const coin = this.coins
+        .create(position.x, position.y, coinTextureKey)
+        .setOrigin(0.5, 0.5);
+      coin.setDisplaySize(COIN_SIZE, COIN_SIZE);
+      coin.body.setSize(COIN_SIZE * 0.7, COIN_SIZE * 0.7, true);
+      coin.setData('value', value);
+      coin.refreshBody();
+    });
+
+    this.coinsCollected = 0;
+    this.coinsTotal = coinPositions.length;
+    this.score = 0;
+    this.updateCoinText();
+    this.updateScoreText();
+
+    this.physics.add.overlap(this.player, this.coins, this.collectCoin, null, this);
+  }
+
+  collectCoin(player, coin) {
+    if (!coin.active) {
+      return;
+    }
+
+    const value = Number(coin.getData('value')) || COIN_MIN_VALUE;
+    coin.disableBody(true, true);
+    this.coinsCollected += 1;
+    this.score += value;
+    this.updateCoinText();
+    this.updateScoreText();
+  }
+
+  updateCoinText() {
+    if (!this.coinText) {
+      return;
+    }
+
+    this.coinText.setText(`Coins: ${this.coinsCollected}/${this.coinsTotal}`);
+  }
+
+  updateScoreText() {
+    if (!this.scoreText) {
+      return;
+    }
+
+    this.scoreText.setText(`Score: ${this.score}`);
+  }
+
   createEndGoal() {
-    const endX = WORLD_WIDTH - 180;
     const groundY = WORLD_HEIGHT - TILE_SIZE / 2;
 
     this.add
-      .image(endX, groundY, this.castleTextureKey)
+      .image(CASTLE_X, groundY, this.castleTextureKey)
       .setOrigin(0.5, 1)
       .setDisplaySize(CASTLE_DISPLAY_WIDTH, CASTLE_DISPLAY_HEIGHT)
       .setDepth(1);
 
     const bunny = this.physics.add
       .staticImage(
-        endX + CASTLE_DISPLAY_WIDTH * 0.6,
+        CASTLE_X + CASTLE_DISPLAY_WIDTH * 0.6,
         groundY - 6,
         this.bunnyTextureKey
       )
